@@ -8,39 +8,32 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from .anomaly import SEEDS, SPLITS, WINDOW, fit_detector, metrics, waveform
+from .anomaly import SEEDS, WINDOW, fit_detector, metrics
+from .signals import CHANNELS, SPLITS, intervene, normal_process, waveform
 
 
 def scenarios(seed):
-    """Use a fresh noise stream and the same random onset across positive scenarios."""
-    rng = np.random.default_rng([seed, 2026])
-    t = np.arange(3000) / 100
-    normal = np.sin(4 * np.pi * t) - 2 * np.sin(2 * np.pi * t) + rng.normal(0, .2, len(t))
-    yield "normal", normal.copy(), np.zeros(len(t), dtype=int)
-    start = int(rng.integers(300, 2201))
-    u = np.arange(500) / 100
-    for name, shift in (
-        ("oscillation", -2 * np.sin(10 * np.pi * u)),
-        ("half_amplitude", -np.sin(10 * np.pi * u)),
-        ("level_shift", np.ones(500) * 2),
-    ):
-        signal = normal.copy()
-        label = np.zeros(len(t), dtype=int)
-        signal[start:start + len(shift)] += shift
-        label[start:start + len(shift)] = 1
-        yield name, signal, label
+    """Match normal background and onset across all injected scenarios for one seed."""
+    size = SPLITS[-1] - SPLITS[-2]
+    base, flow = normal_process(seed, size, offset=SPLITS[-2], stream=1)
+    yield "normal", base.copy(), np.zeros(size, dtype=np.int64)
+    onset = int(np.random.default_rng([seed, 2]).integers(300, 2201))
+    for name in ("oscillation", "half_amplitude", "level_shift",
+                 "single_channel", "dependence_drop"):
+        x, y = intervene(base, flow, onset, name)
+        yield name, x, y
 
 
 def export_reference(path, seeds):
     """Export all raw observations including warm-up points for each split."""
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
-        writer.writerow(["seed", "index", "split", "signal", "label"])
+        writer.writerow(["seed", "index", "split", *CHANNELS, "label"])
         for seed in seeds:
             signal, label = waveform(seed)
             for name, start, stop in zip(("train", "validation", "calibration", "test"),
                                           SPLITS[:-1], SPLITS[1:], strict=True):
-                writer.writerows((seed, i, name, signal[i], label[i]) for i in range(start, stop))
+                writer.writerows((seed, i, name, *signal[i], label[i]) for i in range(start, stop))
 
 
 def run_stress(output="results", seeds=SEEDS, export=False):
@@ -73,7 +66,7 @@ def run_stress(output="results", seeds=SEEDS, export=False):
         rows = [r for r in runs if r["scenario"] == name]
         keys = ("false_positive_rate",) if name == "normal" else ("precision", "recall", "f1", "macro_f1")
         summary[name] = {key: float(np.mean([r[key] for r in rows])) for key in keys}
-    report = {"means": summary, "runs": runs}
+    report = {"channels": list(CHANNELS), "window": WINDOW, "means": summary, "runs": runs}
     (output / "simulation.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n",
                                             encoding="utf-8")
     return report
@@ -82,6 +75,6 @@ def run_stress(output="results", seeds=SEEDS, export=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", default="results")
-    parser.add_argument("--export", action="store_true", help="Export all original labelled waveforms")
+    parser.add_argument("--export", action="store_true", help="Export all labelled multivariate series")
     args = parser.parse_args()
     print(json.dumps(run_stress(args.output, export=args.export)["means"], indent=2))

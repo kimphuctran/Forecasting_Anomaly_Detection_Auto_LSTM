@@ -1,4 +1,4 @@
-"""Fresh-seed comparison for stable periodic signals with a known sampling clock."""
+"""Joint seasonal anomaly scores for multiple channels on a common sampling clock."""
 
 import argparse
 import csv
@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 
 import numpy as np
+from sklearn.covariance import LedoitWolf
 import torch
 
-from .anomaly import Detector, SPLITS, WINDOW, fit_detector, metrics, waveform
+from .anomaly import CHANNELS, Detector, SPLITS, WINDOW, fit_detector, metrics, waveform
 from .simulation import scenarios
 
 SEEDS = (2400, 2401, 2402, 2403, 2404)
@@ -18,26 +19,53 @@ SEEDS = (2400, 2401, 2402, 2403, 2404)
 @dataclass
 class SeasonalProfile:
     phase_mean: np.ndarray
+    scale: np.ndarray
+    precision: np.ndarray
 
     @classmethod
     def fit(cls, train):
-        """Estimate the dominant integer period and a template from normal training data."""
+        """Learn a common period, per-channel means and joint residual precision."""
         train = np.asarray(train, dtype=float)
-        if train.ndim != 1 or len(train) < 4 * WINDOW or not np.isfinite(train).all():
-            raise ValueError("Expected a finite univariate training series")
-        spectrum = np.abs(np.fft.rfft(train - train.mean()))
-        # Require at least four complete repeats and at least two samples per repeat.
-        peak = int(np.argmax(spectrum[4:])) + 4
-        if spectrum[peak] <= 0:
+        if (train.ndim != 2 or train.shape[1] < 2 or len(train) < 4 * WINDOW
+                or not np.isfinite(train).all()):
+            raise ValueError("Expected a finite time-by-channel training matrix")
+        varying = np.ptp(train, axis=0) > 0
+        if not varying.any():
+            raise ValueError("No periodic variation found")
+        active = train[:, varying]
+        z = (active - active.mean(axis=0)) / active.std(axis=0)
+        # Standardising each channel prevents large physical units dominating the peak.
+        # Only consider frequencies with at least four complete repeats in training.
+        power = np.square(np.abs(np.fft.rfft(z, axis=0))).sum(axis=1)
+        peak = int(np.argmax(power[4:])) + 4
+        if not np.isfinite(power[peak]) or power[peak] <= 0:
             raise ValueError("No periodic variation found")
         period = round(len(train) / peak)
         phase = np.arange(len(train)) % period
-        return cls(np.bincount(phase, weights=train) / np.bincount(phase))
+        template = np.zeros((period, train.shape[1]))
+        np.add.at(template, phase, train)
+        template /= np.bincount(phase)[:, None]
+
+        residual = train - template[phase]
+        # Avoid dividing by round-off on constant or exactly repeating channels.
+        reference = np.where(varying, train.std(axis=0), 1.0)
+        scale = residual.std(axis=0)
+        scale = np.where(scale > 1e-8 * reference, scale, reference)
+        cov = LedoitWolf(assume_centered=True, store_precision=False).fit(residual / scale)
+        precision = np.linalg.inv(cov.covariance_ + 1e-6 * np.eye(train.shape[1]))
+        return cls(template, scale, precision)
 
     def score(self, block, offset):
-        """Trailing residual energy at each endpoint, with phase fixed by the clock."""
+        """Average squared Mahalanobis distance over the trailing window."""
+        block = np.asarray(block, dtype=float)
+        if (block.ndim != 2 or block.shape[1] != self.phase_mean.shape[1]
+                or len(block) < WINDOW or not np.isfinite(block).all()):
+            raise ValueError("Expected finite windows with the fitted channel count")
+        if not isinstance(offset, (int, np.integer)) or offset < 0:
+            raise ValueError("Offset must be a nonnegative integer sample index")
         phase = (np.arange(len(block)) + offset) % len(self.phase_mean)
-        squared = (np.asarray(block) - self.phase_mean[phase]) ** 2
+        z = (block - self.phase_mean[phase]) / self.scale
+        squared = np.einsum("ni,ij,nj->n", z, self.precision, z)
         return np.lib.stride_tricks.sliding_window_view(squared, WINDOW).mean(axis=1)
 
 
@@ -115,7 +143,9 @@ def run_benchmark(output="results"):
             method: {key: float(np.mean([r["scenarios"][name][method][key] for r in runs]))
                      for key in keys} for method in scores
         }
-    report = {"means": means, "runs": runs}
+    report = {"channels": list(CHANNELS), "window": WINDOW,
+              "seasonal_score": "trailing mean squared Mahalanobis distance",
+              "means": means, "runs": runs}
     (output / "periodic.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n",
                                           encoding="utf-8")
     return report
