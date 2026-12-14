@@ -1,6 +1,6 @@
 # LSTM forecasting and anomaly detection
 
-This repository accompanies [Nguyen, Tran, Thomassey and Hamad (2021)](https://doi.org/10.1016/j.ijinfomgt.2020.102282). The current implementation revisits the two public examples with chronological anomaly detection and engine-level validation. The [original notebooks and figures](https://github.com/kimphuctran/Forecasting_Anomaly_Detection_Auto_LSTM/tree/a5b75c0912637557d391840366aa93865f3d17c0) remain available for historical comparison. The private retail data are outside this benchmark.
+This repository accompanies [Nguyen, Tran, Thomassey and Hamad (2021)](https://doi.org/10.1016/j.ijinfomgt.2020.102282). The current implementation revisits the two public examples with chronological anomaly detection and engine-level validation. The private retail data are outside this benchmark.
 
 | Experiment | Notebook | Colab |
 | --- | --- | --- |
