@@ -1,4 +1,4 @@
-"""Causal anomaly detection on the original synthetic waveform."""
+"""Causal anomaly detection on five simulated supply-chain indices."""
 
 import argparse
 import csv
@@ -9,47 +9,52 @@ from pathlib import Path
 
 import numpy as np
 import sklearn
+from sklearn.covariance import LedoitWolf
 from sklearn.metrics import average_precision_score, confusion_matrix, f1_score
 from sklearn.svm import OneClassSVM
 import torch
 from torch import nn
 
+from .signals import CHANNELS, SPLITS, waveform
+
 SEEDS = (1234, 1235, 1236, 1237, 1238)
-SPLITS = (0, 5000, 6000, 7000, 10000)
 WINDOW = 10
 SMOOTH = 5
 QUANTILE = 0.995
 METHODS = ("ocsvm", "mse")
 
 
-def waveform(seed):
-    """Match the notebook's legacy noise generator without modifying global state."""
-    t = np.arange(0.0, 100.0, 0.01)
-    x = np.sin(4 * np.pi * t) + np.random.RandomState(seed).normal(0, 0.2, t.size)
-    y = np.zeros(t.size, dtype=np.int64)
-    x[8000:8500] -= 2 * np.sin(10 * np.pi * np.arange(0.0, 5.0, 0.01))
-    y[8000:8500] = 1
-    return x - 2 * np.sin(2 * np.pi * t), y
+def check_block(block, channels=None):
+    """Validate raw observations before broadcasting channel statistics."""
+    x = np.asarray(block, dtype=float)
+    if x.ndim != 2 or x.shape[1] < 2 or len(x) < WINDOW or not np.isfinite(x).all():
+        raise ValueError(f"Expected at least {WINDOW} finite rows with two or more channels")
+    if channels is not None and x.shape[1] != channels:
+        raise ValueError("Channel counts do not match")
+    return x
 
 
 def windows(block, mean, std):
-    """Form windows within a single raw block. Row i ends at i + WINDOW - 1."""
-    values = (np.asarray(block, dtype=float) - mean) / std
-    if values.ndim != 1 or len(values) < WINDOW or not np.isfinite(values).all():
-        raise ValueError(f"Expected at least {WINDOW} finite univariate observations")
-    view = np.lib.stride_tricks.sliding_window_view(values, WINDOW)
-    return torch.from_numpy(view.astype(np.float32)).unsqueeze(-1)
+    """Return (samples, time, channels) using one block and frozen training statistics."""
+    mean, std = np.asarray(mean), np.asarray(std)
+    if mean.ndim != 1 or std.shape != mean.shape or not np.isfinite(mean).all():
+        raise ValueError("Expected one mean and scale per channel")
+    if not np.isfinite(std).all() or np.any(std <= 0):
+        raise ValueError("Every training channel must have finite, non-zero variance")
+    x = (check_block(block, len(mean)) - mean) / std
+    view = np.lib.stride_tricks.sliding_window_view(x, WINDOW, axis=0)
+    return torch.from_numpy(np.ascontiguousarray(view.transpose(0, 2, 1), dtype=np.float32))
 
 
 class Autoencoder(nn.Module):
-    """Compress each window into two coordinates, then reconstruct all ten values."""
+    """Joint recurrent encoder and decoder with a shared four-dimensional code."""
 
-    def __init__(self):
+    def __init__(self, channels):
         super().__init__()
-        self.encoder = nn.LSTM(1, 16, batch_first=True)
-        self.code = nn.Sequential(nn.Linear(16, 2), nn.Tanh())
-        self.decoder = nn.LSTM(2, 16, batch_first=True)
-        self.readout = nn.Linear(16, 1)
+        self.encoder = nn.LSTM(channels, 24, batch_first=True)
+        self.code = nn.Sequential(nn.Linear(24, 4), nn.Tanh())
+        self.decoder = nn.LSTM(4, 24, batch_first=True)
+        self.readout = nn.Linear(24, channels)
 
     def forward(self, x):
         _, (hidden, _) = self.encoder(x)
@@ -62,7 +67,7 @@ def train_autoencoder(train, validation, seed, epochs):
     """Choose one checkpoint using normal validation reconstruction loss only."""
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
-        model = Autoencoder()
+        model = Autoencoder(train.shape[-1])
         optimiser = torch.optim.Adam(model.parameters(), lr=0.005)
         losses = []
         best_loss = np.inf
@@ -91,7 +96,7 @@ def train_autoencoder(train, validation, seed, epochs):
 
 @torch.no_grad()
 def residuals(model, x):
-    return (x - model(x)).squeeze(-1).numpy().astype(float)
+    return (x - model(x)).numpy().astype(float)
 
 
 def trailing_mean(values):
@@ -101,19 +106,42 @@ def trailing_mean(values):
     return total / np.minimum(np.arange(1, len(total) + 1), SMOOTH)
 
 
+@dataclass
+class ResidualSVM:
+    """Whiten the joint lag-by-channel residual vector using fitting data alone."""
+
+    centre: np.ndarray
+    transform: np.ndarray
+    svm: OneClassSVM
+
+    @classmethod
+    def fit(cls, errors):
+        vectors = errors.reshape(len(errors), -1)
+        covariance = LedoitWolf(store_precision=False).fit(vectors)
+        lower = np.linalg.cholesky(covariance.covariance_)
+        transform = np.linalg.solve(lower, np.eye(len(lower))).T
+        x = (vectors - covariance.location_) @ transform
+        svm = OneClassSVM(nu=.0055, kernel="rbf", gamma="scale").fit(x)
+        return cls(covariance.location_, transform, svm)
+
+    def decision_function(self, errors):
+        vectors = errors.reshape(len(errors), -1)
+        return self.svm.decision_function((vectors - self.centre) @ self.transform)
+
+
 def scores(errors, svm):
     return {
         "ocsvm": trailing_mean(-svm.decision_function(errors)),
-        "mse": trailing_mean(np.mean(errors**2, axis=1)),
+        "mse": trailing_mean(np.mean(errors**2, axis=(1, 2))),
     }
 
 
 @dataclass
 class Detector:
-    mean: float
-    std: float
+    mean: np.ndarray
+    std: np.ndarray
     model: Autoencoder
-    svm: OneClassSVM
+    svm: ResidualSVM
     thresholds: dict
     best_epoch: int
     validation_losses: list
@@ -130,13 +158,12 @@ def fit_detector(train, validation, calibration, seed, *, epochs=30):
     """Use three disjoint normal blocks. Test signals and labels are never inputs."""
     if epochs < 1:
         raise ValueError("epochs must be positive")
-    mean, std = float(np.mean(train)), float(np.std(train))
-    if not np.isfinite(std) or std <= 0:
-        raise ValueError("Training observations must have finite, non-zero variance")
+    train = check_block(train)
+    mean, std = train.mean(axis=0), train.std(axis=0)
     x = windows(train, mean, std)
     val = windows(validation, mean, std)
     model, best_epoch, losses = train_autoencoder(x, val, seed, epochs)
-    svm = OneClassSVM(nu=0.0055, kernel="rbf", gamma=1.5).fit(residuals(model, x))
+    svm = ResidualSVM.fit(residuals(model, x))
     cal = windows(calibration, mean, std)
     cal_scores = scores(residuals(model, cal), svm)
     thresholds = {
@@ -171,12 +198,12 @@ def evaluate(seed, writer):
     endpoints = np.arange(SPLITS[-2] + WINDOW - 1, SPLITS[-1])
     labels = y[endpoints]
     for i, index in enumerate(endpoints):
-        writer.writerow([seed, index, labels[i], f"{values['ocsvm'][i]:.12g}",
-                         int(alarms["ocsvm"][i]), f"{values['mse'][i]:.12g}",
-                         int(alarms["mse"][i]), f"{x[index]:.12g}"])
+        writer.writerow([seed, index, labels[i], values["ocsvm"][i],
+                         int(alarms["ocsvm"][i]), values["mse"][i],
+                         int(alarms["mse"][i])])
     return {
         "seed": seed,
-        "train_mean": detector.mean, "train_std": detector.std,
+        "train_mean": detector.mean.tolist(), "train_std": detector.std.tolist(),
         "best_epoch": detector.best_epoch, "validation_mse": detector.validation_losses,
         "thresholds": detector.thresholds,
         **{key: metrics(labels, values[key], alarms[key]) for key in METHODS},
@@ -205,14 +232,15 @@ def run_benchmark(output="results", seeds=SEEDS):
     with (output / "anomaly_predictions.csv").open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, lineterminator="\n")
         writer.writerow(["seed", "index", "label", "ocsvm_score", "ocsvm_alarm",
-                         "mse_score", "mse_alarm", "signal"])
+                         "mse_score", "mse_alarm"])
         runs = []
         for seed in seeds:
             print(f"Fitting and evaluating anomaly detector for seed {seed}", flush=True)
             runs.append(evaluate(seed, writer))
     report = {
         "versions": {"numpy": np.__version__, "sklearn": sklearn.__version__, "torch": torch.__version__},
-        "raw_split_boundaries": list(SPLITS), "window": WINDOW,
+        "channels": list(CHANNELS), "raw_split_boundaries": list(SPLITS), "window": WINDOW,
+        "residual_dimensions": WINDOW * len(CHANNELS),
         "trailing_mean_width": SMOOTH, "calibration_quantile": QUANTILE,
         "runs": runs, "summary": {key: summarise(runs, key) for key in METHODS},
     }
