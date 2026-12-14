@@ -88,7 +88,7 @@ def test_score_all_engines_and_open_truth_last(tmp_path, monkeypatch):
     events = []
 
     class Fixed:
-        record = {}
+        record = {"validation_rmse_capped": [12.0]}
 
         def predict(self, engines):
             assert list(engines) == [1, 2]
@@ -124,3 +124,26 @@ def test_reject_bad_cycles_extra_columns_and_missing_truth(tmp_path):
         rul.read_engines(file)
     with pytest.raises(ValueError, match="one truth"):
         rul.metrics([7], [7, 8])
+
+
+def test_validation_selection_ignores_test_ranking(tmp_path):
+    train = tmp_path / "train_FD001.txt"
+    np.savetxt(train, engine(1, 120))
+    np.savetxt(tmp_path / "test_FD001.txt", engine(1, 40))
+    (tmp_path / "RUL_FD001.txt").write_text("55\n")
+
+    class Member:
+        def __init__(self, losses, prediction):
+            self.record = {"validation_rmse_capped": losses}
+            self.prediction = prediction
+
+        def predict(self, engines):
+            return np.array([self.prediction])
+
+    models = {"lower_validation_error": [Member([12, 4], 20), Member([8, 6], 30)],
+              "lower_test_error": [Member([10, 9], 55), Member([7, 8], 55)]}
+    result = rul.evaluate(tmp_path, tmp_path, train, models)
+    assert result["selected"] == "lower_validation_error"
+    assert result["mean_validation_rmse_capped"]["lower_validation_error"] == 5
+    assert result["scores"]["lower_validation_error"]["all"]["mae"] == 30
+    assert result["scores"]["lower_test_error"]["all"]["mae"] == 0

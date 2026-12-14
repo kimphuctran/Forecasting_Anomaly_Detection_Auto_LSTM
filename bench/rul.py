@@ -17,7 +17,7 @@ WINDOW = 30
 CAP = 125.0
 SEED = 1234
 SENSORS = np.array([2, 3, 4, 7, 8, 9, 11, 12, 13, 14, 15, 17, 20, 21])
-MODES = ("plain", "context")
+MODES = ("plain", "context", "trend")
 
 
 def read_engines(path):
@@ -69,7 +69,7 @@ class Scaling:
         z = (channels(engine) - self.mean) / self.std
         if mode == "plain":
             return z.astype(np.float32)
-        if mode != "context":
+        if mode not in MODES:
             raise ValueError("Unknown feature set")
         # Suppress noise by averaging channels that tend to move together in FD001.
         # Each summary uses only measurements available by the current cycle.
@@ -82,11 +82,15 @@ class Scaling:
             s[:, [5, 9]].mean(axis=1),
         ))
         n = np.arange(1, len(z) + 1)
-        prefix = np.minimum(n, 20)
+        prefix = np.minimum(n, 30 if mode == "trend" else 20)
         initial = health.cumsum(axis=0)[prefix - 1] / prefix[:, None]
         total = np.vstack([np.zeros((1, 3)), health.cumsum(axis=0)])
         start = np.maximum(0, n - 10)
         recent = (total[n] - total[start]) / (n - start)[:, None]
+        if mode == "trend":
+            start = np.maximum(0, n - 40)
+            slow = (total[n] - total[start]) / (n - start)[:, None]
+            return np.column_stack((recent, recent - initial, recent - slow, z[:, 2])).astype(np.float32)
         return np.column_stack((s, recent, recent - initial, z[:, 2])).astype(np.float32)
 
 
@@ -203,6 +207,12 @@ def metrics(truth, pred):
             "mae": float(np.mean(np.abs(error))), "bias": float(error.mean())}
 
 
+def validation_scores(models):
+    """Mean of the restored validation RMSEs. Only training engines contribute."""
+    return {mode: float(np.mean([min(m.record["validation_rmse_capped"]) for m in members]))
+            for mode, members in models.items()}
+
+
 def predict(models, test):
     return {mode: np.mean([m.predict(test) for m in members], axis=0)
             for mode, members in models.items()}
@@ -210,6 +220,8 @@ def predict(models, test):
 
 def evaluate(data, output, train_file, models):
     """Read the test split after training, then open the truth only after prediction."""
+    validation = validation_scores(models)
+    selected = min(validation, key=validation.get)
     test_file = resolve(data, "test")
     if sha256(test_file) == sha256(train_file):
         raise ValueError("Identical train and test files")
@@ -233,6 +245,7 @@ def evaluate(data, output, train_file, models):
                    "RUL": sha256(truth_file)},
         "window": WINDOW, "training_cap": CAP, "test_cap": None,
         "folds": {mode: [m.record for m in members] for mode, members in models.items()},
+        "mean_validation_rmse_capped": validation, "selected": selected,
         "scores": scores,
     }
     output.mkdir(parents=True, exist_ok=True)
