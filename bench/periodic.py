@@ -10,7 +10,7 @@ import numpy as np
 from sklearn.covariance import LedoitWolf
 import torch
 
-from .anomaly import CHANNELS, Detector, SPLITS, WINDOW, fit_detector, metrics, waveform
+from .anomaly import CHANNELS, Detector, Explanation, SPLITS, WINDOW, fit_detector, metrics, waveform
 from .simulation import scenarios
 
 SEEDS = (2400, 2401, 2402, 2403, 2404)
@@ -55,8 +55,8 @@ class SeasonalProfile:
         precision = np.linalg.inv(cov.covariance_ + 1e-6 * np.eye(train.shape[1]))
         return cls(template, scale, precision)
 
-    def score(self, block, offset):
-        """Average squared Mahalanobis distance over the trailing window."""
+    def explain(self, block, offset):
+        """Allocate each quadratic cross term symmetrically to its two channels."""
         block = np.asarray(block, dtype=float)
         if (block.ndim != 2 or block.shape[1] != self.phase_mean.shape[1]
                 or len(block) < WINDOW or not np.isfinite(block).all()):
@@ -65,8 +65,13 @@ class SeasonalProfile:
             raise ValueError("Offset must be a nonnegative integer sample index")
         phase = (np.arange(len(block)) + offset) % len(self.phase_mean)
         z = (block - self.phase_mean[phase]) / self.scale
-        squared = np.einsum("ni,ij,nj->n", z, self.precision, z)
-        return np.lib.stride_tricks.sliding_window_view(squared, WINDOW).mean(axis=1)
+        terms = z * (z @ self.precision) / WINDOW
+        view = np.lib.stride_tricks.sliding_window_view(terms, WINDOW, axis=0)
+        return Explanation(0., view.transpose(0, 2, 1))
+
+    def score(self, block, offset):
+        """Average squared Mahalanobis distance over the trailing window."""
+        return self.explain(block, offset).score
 
 
 @dataclass

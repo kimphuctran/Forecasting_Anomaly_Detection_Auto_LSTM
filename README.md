@@ -7,6 +7,8 @@ This repository accompanies [Nguyen, Tran, Thomassey and Hamad (2021)](https://d
 | Multivariate anomalies | [LSTM autoencoder and one-class SVM](Anomaly_detection/LSTM_Autoencorder.ipynb) | [Run in Colab](https://colab.research.google.com/github/kimphuctran/Forecasting_Anomaly_Detection_Auto_LSTM/blob/master/Anomaly_detection/LSTM_Autoencorder.ipynb) |
 | NASA C-MAPSS FD001 | [Remaining useful life](Time_Series_Prediction/Lstm.ipynb) | [Run in Colab](https://colab.research.google.com/github/kimphuctran/Forecasting_Anomaly_Detection_Auto_LSTM/blob/master/Time_Series_Prediction/Lstm.ipynb) |
 
+[Explore the XAI results](#explainable-ai-by-design) · [Inspect a single decision](XAI.md#reproduce-the-audit)
+
 ## Benchmark results
 
 ### Multivariate anomaly detection
@@ -53,6 +55,32 @@ The SVM detected changes in the lagged relationship between orders and shipments
 
 [Per-seed metrics](results/periodic.json) · [Decisions and scores for 89,730 endpoints, CSV.gz](results/periodic_predictions.csv.gz)
 
+### Explainable AI by design
+
+The [explanation guide](XAI.md) shows how the scores are constructed and how to inspect an alarm. The LSTM–SVM now sums signed contributions from the reconstruction residuals by channel and timestamp. The additional **additive relation detector** scores five individual measurements and ten lagged relationships directly. It learns the normal patterns on training rows and sets its threshold on the calibration block. The two detectors make separate decisions.
+
+On the reference event the LSTM–SVM detected 98.84% of anomalous timestamps. It both detected the anomaly and ranked a changed channel first at 90.56% of those 2,500 timestamps. Across all 284,145 scored endpoints in the four experiments, the largest absolute difference between the reconstructed score and its reference calculation was 1.67e-13. The original reference and comparison alarm decisions were unchanged.
+
+#### Detection and localisation on additional seeds 3400–3404
+
+Each entry is a mean over five seeds. **Top-1** is the fraction of true alarms whose largest signed channel contribution belongs to a changed variable. **Joint** divides the same count by all anomalous timestamps, including missed detections. In the dependence experiment only the shipment loading changes. A related channel can also contribute strongly. These rankings describe the detector's evidence and cannot establish causation.
+
+| Event | LSTM–SVM F1 | Top-1 | Joint | Relation F1 | Top-1 | Joint |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Three-channel oscillation | 95.75% | 90.16% | 88.84% | 92.44% | 100.00% | 99.00% |
+| Oscillation at half amplitude | 50.84% | 83.42% | 30.64% | 91.40% | 100.00% | 95.56% |
+| Inventory and delay shift | 95.62% | 60.51% | 59.60% | 92.85% | 100.00% | 99.72% |
+| Delay shift only | 96.12% | 74.10% | 73.76% | 92.74% | 100.00% | 99.44% |
+| Reversed dependence | 85.78% | 55.75% | 44.92% | 79.63% | 100.00% | 73.48% |
+
+The relation detector achieved higher F1 on weak oscillations. For reversed dependence, the LSTM–SVM signalled after 3.8 samples on average, compared with 16.4 for the relation detector. In this last scenario, the relation detector ranked shipments first on every one of its 1,837 true alarms. It missed 663 of 2,500 anomalous timestamps. The 100% conditional ranking result therefore corresponds to 73.48% joint success. The largest individual term involved orders and shipments in 1,699 cases and demand and shipments in the other 138.
+
+The false positive rate on paired normal controls was 1.14% for the LSTM–SVM and 1.62% for the relation detector. The relation detector averages up to 40 observations and assumes stable seasonal alignment. Its longer history can delay detection and prolong alarms. The two approaches differ in their scoring rules, features and time horizons. These new runs use the same synthetic process.
+
+![Residual and lagged relationship contributions at two alarms in seed 3400](results/xai.png)
+
+[Full audit](results/xai.json) · [Holdout alarms, CSV.gz](results/xai_holdout.csv.gz) · [Time-by-channel examples](results/xai_examples.json) · [All four alarm files and equations](XAI.md#recorded-outputs)
+
 ### FD001 remaining useful life
 
 The **trend** model was selected by mean validation RMSE before test scoring. The test columns give errors in cycles at each engine's final observation. The rightmost columns separate the two history-length groups for comparison with the archive.
@@ -81,12 +109,14 @@ python -m pytest -q
 python -m bench.anomaly --output runs
 python -m bench.simulation --output runs --export
 python -m bench.periodic --output runs
+python -m bench.xai --output runs
+python -m bench.xai_plot --results runs
 python -m bench.fd001 --data data
 python -m bench.rul --data data --output runs
 python -m bench.figures --results runs
 ```
 
-The first three benchmark commands run offline after installation. Use `--seeds 1234` on the anomaly command for one run. In the anomaly notebook, `RETRAIN = True` runs all three experiments and `RETRAIN = False` loads the published results. The figure command reads the anomaly and FD001 results from the same directory.
+All simulation and explanation commands run offline after installation. Use `--seeds 1234` on the anomaly command for one run. In the anomaly notebook, `RETRAIN = True` runs all three experiments and `RETRAIN = False` loads the published results. The XAI section loads the recorded explanations by default. Change `RETRAIN_XAI` to `True` to regenerate the complete audit. The overview figure reads the anomaly and FD001 results from the same directory.
 
 The export writes `simulated_signals.csv` with 50,000 rows, including warm-up observations. The compressed copy in `results/` contains the same rows. Join it to `anomaly_predictions.csv` on both `seed` and `index`. The scenario series have a separate noise stream and can be regenerated with `bench.simulation.scenarios(seed)`.
 
