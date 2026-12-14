@@ -34,7 +34,37 @@ For each seed the same calibrated SVM is applied to four new, paired signals. In
 
 [Stress test results by scenario and seed](results/simulation.json)
 
-The recorded runs used Python 3.12.16 on CPU, PyTorch 2.15.0+cpu, NumPy 2.3.5 and scikit-learn 1.8.0. Training can vary slightly across builds and processors. The tests recompute the published metrics from the prediction files.
+### Additional comparison on fresh seeds
+
+The three detectors below use new seeds 2400–2404. The three event columns report the mean pointwise anomaly F1 across those seeds. The final column reports the mean false positive rate on paired normal controls.
+
+| Rule | Oscillation, amplitude 2 | Oscillation, amplitude 1 | Level shift of +2 | Normal control false alarms |
+| --- | ---: | ---: | ---: | ---: |
+| Original SVM rule | 0.9736 | 0.7243 | 0.4747 | 0.515% |
+| Seasonal residual alone | 0.9735 | 0.9739 | 0.9748 | 0.702% |
+| SVM and seasonal residual (either exceeds its limit) | 0.9700 | 0.9711 | 0.9695 | 0.789% |
+
+The seasonal check alone gave the highest F1 on weak oscillations and level shifts. The original SVM rule raised the fewest false alarms on normal controls. The estimator identified a period of 100 samples from the normal training block in each run. These simulations have a strictly repeating background and a stable sampling clock. The results are specific to those conditions.
+
+[Per-seed metrics](results/periodic.json) · [Decisions and scores for all 59,820 endpoints, CSV.gz](results/periodic_predictions.csv.gz)
+
+### FD001 remaining useful life
+
+The **trend** model was selected by mean validation RMSE before test scoring. The test columns give errors in cycles at each engine's final observation. The rightmost columns separate the two history-length groups for comparison with the archive.
+
+| LSTM features | Validation RMSE, capped | Test RMSE, all 100 | Test MAE, all 100 | RMSE, 63 with ≥120 cycles | RMSE, 37 with <120 cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain | 15.170 | 17.287 | 12.776 | 16.940 | 17.861 |
+| Context | 7.538 | 11.625 | 8.185 | 7.334 | 16.543 |
+| Trend | 7.255 | 11.314 | 7.819 | 7.149 | 16.091 |
+
+The trend LSTM reduced all-engine RMSE by 34.55% relative to the plain LSTM in this run. Its RMSE was 7.149 cycles for the 63 longer histories and 16.091 for the other 37. The all-engine result of 11.314 cycles remains above the historical 9.71. The comparison with the paper is descriptive because the protocols differ.
+
+[Predictions for all engines](results/rul_predictions.csv) · [Data hashes, validation folds, epochs and metrics](results/rul.json)
+
+![Simulated signal and detector score with the injected event shaded, followed by observed versus predicted remaining life on FD001](results/benchmark.png)
+
+The recorded runs used Python 3.12.16 on CPU, PyTorch 2.15.0+cpu, NumPy 2.3.5 and scikit-learn 1.8.0. Training can vary slightly across builds and processors. The tests recompute the headline scores from the prediction files in this repository.
 
 ## Run locally
 
@@ -95,7 +125,7 @@ The plain LSTM uses 14 sensor channels, two operating settings and the cycle ind
 
 ### Relationship to the paper
 
-Tables 2 and 3 of the paper report FD001 RMSE 9.71, simulated accuracy 0.9836 and F-score 0.9698. These are historical references. The architectures, splits, calibration, endpoint alignment and scoring conventions differ. The original anomaly notebook uses the normal class for precision and recall and macro averaging for F1. The revised notebook reports anomaly-positive metrics and macro-F1 separately. It scores 2,991 endpoints, compared with 2,989 in the paper.
+Tables 2 and 3 of the paper report FD001 RMSE 9.71, simulated accuracy 0.9836 and F-score 0.9698. The updated benchmarks use these figures as historical references. The architectures, splits, calibration, endpoint alignment and scoring conventions differ. The original anomaly notebook uses the normal class for precision and recall and macro averaging for F1. The revised notebook reports anomaly-positive metrics and macro-F1 separately. It scores 2,991 endpoints, compared with 2,989 in the paper.
 
 The original anomaly workflow standardised the test block separately, reused validation data during fitting and consulted test accuracy in the search. The revised workflow separates all four raw blocks before windowing. In the archived forecasting notebook the 120-cycle rule retained 63 engines. Its sample-based validation split shared 119 raw cycles of engine 96 across the boundary. Its training label referred to the cycle after the window. The current pipeline isolates engines and aligns both training and prediction to the last observed cycle. These observations refer to the archived code. They do not establish which exact run produced the published tables.
 
