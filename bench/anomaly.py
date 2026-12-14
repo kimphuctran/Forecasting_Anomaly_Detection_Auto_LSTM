@@ -121,19 +121,81 @@ class ResidualSVM:
         lower = np.linalg.cholesky(covariance.covariance_)
         transform = np.linalg.solve(lower, np.eye(len(lower))).T
         x = (vectors - covariance.location_) @ transform
-        svm = OneClassSVM(nu=.0055, kernel="rbf", gamma="scale").fit(x)
+        # Store the numeric value of the RBF scale parameter for the score decomposition.
+        variance = x.var()
+        gamma = 1. / (x.shape[1] * variance) if variance else 1.
+        svm = OneClassSVM(nu=.0055, kernel="rbf", gamma=gamma).fit(x)
         return cls(covariance.location_, transform, svm)
 
     def decision_function(self, errors):
         vectors = errors.reshape(len(errors), -1)
         return self.svm.decision_function((vectors - self.centre) @ self.transform)
 
+    def contributions(self, errors):
+        """Split the negative RBF decision function in the original residual coordinates.
+
+        With centred errors x, whitening transform W and support s, distribute
+        ||xW-s||² - ||s||² as x * ((xW-2s) @ W.T). Each kernel converts its
+        distance change to a score change via the corresponding exact secant.
+        """
+        x = errors.reshape(len(errors), -1) - self.centre
+        u = x @ self.transform
+        support = self.svm.support_vectors_
+        alpha = self.svm.dual_coef_.ravel()
+        gamma = self.svm.gamma
+        d0 = np.sum(support ** 2, axis=1)
+        baseline = float(self.svm.offset_[0] - np.exp(-gamma * d0) @ alpha)
+        delta = np.sum(u ** 2, axis=1, keepdims=True) - 2 * (u @ support.T)
+        # Evaluate from the nearer endpoint. expm1 handles almost equal distances.
+        distance = np.maximum(0., d0 + np.minimum(delta, 0.))
+        gap = np.abs(delta)
+        slope = np.divide(-np.expm1(-gamma * gap), gap,
+                          out=np.full_like(gap, gamma), where=gap != 0)
+        weights = alpha * np.exp(-gamma * distance) * slope
+        # Sum over supports before returning to sensor coordinates.
+        direction = u * weights.sum(axis=1, keepdims=True) - 2 * (weights @ support)
+        return baseline, (x * (direction @ self.transform.T)).reshape(errors.shape)
+
+
+@dataclass
+class Explanation:
+    """One additive score per endpoint, with time ordered from oldest to newest."""
+
+    baseline: float
+    cells: np.ndarray
+
+    @property
+    def score(self):
+        return self.baseline + self.cells.sum(axis=(1, 2))
+
+    @property
+    def by_channel(self):
+        return self.cells.sum(axis=1)
+
+    @property
+    def by_time(self):
+        return self.cells.sum(axis=2)
+
+
+def smooth_cells(cells):
+    """Align overlapping residuals by their timestamps before averaging scores."""
+    n, width, channels = cells.shape
+    aligned = np.zeros((n, width + SMOOTH - 1, channels))
+    for lag in range(min(n, SMOOTH)):
+        left = SMOOTH - 1 - lag
+        aligned[lag:, left:left + width] += cells[:n - lag]
+    return aligned / np.minimum(np.arange(1, n + 1), SMOOTH)[:, None, None]
+
+
+def explain_errors(errors, svm):
+    baseline, parts = svm.contributions(errors)
+    mse = errors ** 2 / (errors.shape[1] * errors.shape[2])
+    return {"ocsvm": Explanation(baseline, smooth_cells(parts)),
+            "mse": Explanation(0., smooth_cells(mse))}
+
 
 def scores(errors, svm):
-    return {
-        "ocsvm": trailing_mean(-svm.decision_function(errors)),
-        "mse": trailing_mean(np.mean(errors**2, axis=(1, 2))),
-    }
+    return {key: explanation.score for key, explanation in explain_errors(errors, svm).items()}
 
 
 @dataclass
@@ -146,10 +208,14 @@ class Detector:
     best_epoch: int
     validation_losses: list
 
+    def explain(self, block):
+        """Signed contributions from reconstructed residuals, not raw-input effects."""
+        x = windows(block, self.mean, self.std)
+        return explain_errors(residuals(self.model, x), self.svm)
+
     def predict(self, block):
         """Return causal scores and alarms for endpoints WINDOW - 1 through len(block) - 1."""
-        x = windows(block, self.mean, self.std)
-        values = scores(residuals(self.model, x), self.svm)
+        values = {key: result.score for key, result in self.explain(block).items()}
         alarms = {key: values[key] > self.thresholds[key] for key in METHODS}
         return values, alarms
 
