@@ -9,6 +9,14 @@ This repository accompanies [Nguyen, Tran, Thomassey and Hamad (2021)](https://d
 
 [Explore the XAI results](#explainable-ai-by-design) · [Inspect a single decision](XAI.md#reproduce-the-audit)
 
+## Results dashboard
+
+[Open the offline dashboard](docs/results-dashboard.html) after cloning or downloading the repository. The report runs in a local browser without a server.
+
+![Running results dashboard](docs/images/interface.webp)
+
+The view presents the existing benchmark and explainable decision figures, with reference metrics from the corresponding experiment records. Synthetic anomaly results and NASA FD001 forecasting use different tasks and evaluation protocols.
+
 ## Benchmark results
 
 ### Multivariate anomaly detection
