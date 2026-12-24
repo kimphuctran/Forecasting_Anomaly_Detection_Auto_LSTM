@@ -1,5 +1,7 @@
 # LSTM forecasting and anomaly detection
 
+**English** · [Français](README.fr.md) · [Nederlands](README.nl.md) · [Tiếng Việt](README.vi.md)
+
 This repository accompanies [Nguyen, Tran, Thomassey and Hamad (2021)](https://doi.org/10.1016/j.ijinfomgt.2020.102282). The anomaly experiment now models five interdependent time series. The forecasting experiment uses engine-level validation on NASA C-MAPSS FD001. The private retail data are outside this benchmark.
 
 | Experiment | Notebook | Colab |
