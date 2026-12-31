@@ -19,7 +19,9 @@ figure{grid-template-columns:minmax(0,1fr)}
 </style></head>
 <body><header><b>Research results</b><span>Kim Phuc Tran · Offline report</span><select id="language" aria-label="Language"><option value="en" lang="en">English</option><option value="fr" lang="fr">Français</option><option value="nl" lang="nl">Nederlands</option><option value="vi" lang="vi">Tiếng Việt</option></select></header>
 <main><div class="top"><div><h1 id="title"></h1><p id="subtitle" class="subtitle"></p></div><label class="field" for="view">Result view<select id="view"></select></label></div><div class="cards" id="cards"></div>
-<section class="panel"><div class="toolbar"><h2 id="heading"></h2><div class="links"><a id="open" target="_blank" rel="noopener">Open full figure</a><a id="source" target="_blank" rel="noopener">Source record</a></div></div><figure><img id="image" alt=""><figcaption id="caption"></figcaption></figure><div id="table"></div></section></main>
+<section class="panel"><div class="toolbar"><h2 id="heading"></h2><div class="links"><a id="open" target="_blank" rel="noopener">Open full figure</a><a id="source" target="_blank" rel="noopener">Source record</a></div></div><figure><img id="image" alt=""><figcaption id="caption"></figcaption></figure><div id="table"></div></section>
+<p class="subtitle" style="overflow-wrap:anywhere"><a href="https://doi.org/10.1016/j.ijinfomgt.2020.102282" target="_blank" rel="noopener" style="color:#176682">Authors of the original study</a> · H. D. Nguyen, K. P. Tran, S. Thomassey, M. Hamad</p>
+</main>
 <script type="application/json" id="data">{"title": "LSTM forecasting and anomaly detection", "subtitle": "Archived benchmark and explainable decisions", "views": [{"name": "Benchmark results", "img": "../results/benchmark.png", "caption": "Existing benchmark figure, with five-channel anomaly simulations and NASA FD001 RUL results. Different tasks and validation scopes are not directly comparable.", "cards": [["Anomaly F1 (SVM)", "0.9754"], ["Anomaly F1 (MSE)", "0.9360"], ["FD001 trend RMSE", "11.314 cycles"]], "source": "../results/anomaly.json"}, {"name": "XAI results", "img": "../results/xai.png", "caption": "Recorded detector evidence at selected alarms. Explanations identify detector contributions, not causal mechanisms.", "cards": [], "source": "../results/xai.json"}]}</script>
 <script>
 "use strict";
@@ -28,6 +30,7 @@ const language=document.getElementById('language');
 const requested=new URL(location.href).searchParams.get('lang');
 let locale=languages.includes(requested)?requested:'en';
 const dictionary={
+  "Authors of the original study": ["Auteurs de l’étude originale","Auteurs van het oorspronkelijke onderzoek","Tác giả nghiên cứu gốc"],
   "Language": [
     "Langue",
     "Taal",
